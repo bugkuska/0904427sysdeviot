@@ -11,21 +11,21 @@ const char* password = "YOUR_PSK";
 // ==================================================
 // กำหนดขา GPIO และชนิดของเซนเซอร์
 // ==================================================
-#define WIFI_LED 2
-#define DHTPIN 4
-#define DHTTYPE DHT22
+#define WIFI_LED 2     // LED แสดงสถานะ Wi-Fi
+#define DHTPIN 4       // ขา DATA ของ DHT22
+#define DHTTYPE DHT22  // กำหนดชนิดของเซนเซอร์
 
-// กำหนดขา GPIO สำหรับ Relay ทั้ง 4 Channels
-#define RELAY1 26
-#define RELAY2 25
-#define RELAY3 33
-#define RELAY4 32
+// กำหนดขา GPIO สำหรับ Relay Module 4 Channels
+#define RELAY1 26      // Relay Channel 1 (IN1)
+#define RELAY2 25      // Relay Channel 2 (IN2)
+#define RELAY3 33      // Relay Channel 3 (IN3)
+#define RELAY4 32      // Relay Channel 4 (IN4)
 
 // กำหนดระดับสัญญาณสำหรับ Relay แบบ Active LOW
-#define RELAY_ON LOW
-#define RELAY_OFF HIGH
+#define RELAY_ON LOW   // สัญญาณ LOW สั่งเปิด Relay
+#define RELAY_OFF HIGH // สัญญาณ HIGH สั่งปิด Relay
 
-// จัดเก็บหมายเลขขา Relay ไว้ใน Array
+// จัดเก็บหมายเลขขา GPIO ตามลำดับช่องของ Relay
 const int relayPins[] = {
   RELAY1, RELAY2, RELAY3, RELAY4
 };
@@ -33,8 +33,8 @@ const int relayPins[] = {
 // กำหนดจำนวนช่องของ Relay
 const int RELAY_COUNT = 4;
 
-// ตัวแปรเก็บสถานะที่โปรแกรมสั่งงาน Relay
-// false = OFF, true = ON
+// กำหนดสถานะเริ่มต้นให้ Relay ทุกช่องปิด
+// false = OFF และ true = ON
 bool relayStates[RELAY_COUNT] = {
   false, false, false, false
 };
