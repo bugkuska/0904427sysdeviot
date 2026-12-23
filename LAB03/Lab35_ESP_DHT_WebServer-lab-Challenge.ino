@@ -1,6 +1,6 @@
-#include <WiFi.h>       // ไลบรารีสำหรับเชื่อมต่อ Wi-Fi
-#include <WebServer.h>  // ไลบรารีสำหรับสร้าง Web Server
-#include <DHT.h>        // ไลบรารีสำหรับอ่านข้อมูล DHT22
+#include <WiFi.h>
+#include <WebServer.h>
+#include <DHT.h>
 
 // ==================================================
 // กำหนดค่าการเชื่อมต่อ Wi-Fi
@@ -11,151 +11,659 @@ const char* password = "YOUR_PSK";
 // ==================================================
 // กำหนดขา GPIO และชนิดของเซนเซอร์
 // ==================================================
-#define WIFI_LED 2     // LED แสดงสถานะ Wi-Fi
-#define DHTPIN 4       // ขา DATA ของ DHT22
-#define DHTTYPE DHT22  // กำหนดชนิดของเซนเซอร์
+#define WIFI_LED 2
+#define DHTPIN 4
+#define DHTTYPE DHT22
 
-// สร้างออบเจ็กต์สำหรับใช้งานเซนเซอร์ DHT22
+// สร้างออบเจ็กต์ DHT22 และ Web Server
 DHT dht(DHTPIN, DHTTYPE);
-
-// สร้าง HTTP Web Server ที่พอร์ต 80
 WebServer server(80);
 
-// ตัวแปรเก็บสถานะการทำงานของ Web Server
+// ตัวแปรเก็บสถานะ Web Server
 bool serverRunning = false;
 
-// ตัวแปรสำหรับเก็บข้อมูลจากเซนเซอร์
-// NAN หมายถึงยังไม่มีค่าตัวเลขที่ถูกต้อง
+// ตัวแปรเก็บข้อมูลจากเซนเซอร์
 float temperature = NAN;
 float humidity = NAN;
 
-// ตัวแปรระบุว่าได้เริ่มอ่านข้อมูลเซนเซอร์แล้วหรือไม่
-bool sensorReady = false;
-
-// ตัวแปรสำหรับควบคุมช่วงเวลาอ่านข้อมูลเซนเซอร์
+// กำหนดช่วงเวลาอ่านข้อมูลทุก 3 วินาที
 unsigned long previousMillis = 0;
-
-// กำหนดช่วงเวลาอ่านข้อมูลทุก 3,000 มิลลิวินาที
 const unsigned long sensorInterval = 3000;
 
+// กำหนดเกณฑ์การแจ้งเตือนอุณหภูมิ
+const float TEMP_THRESHOLD = 30.0;
+
 // ==================================================
-// ฟังก์ชันอ่านข้อมูลอุณหภูมิและความชื้น
+// ฟังก์ชันอ่านข้อมูลจาก DHT22
 // ==================================================
 void readSensor() {
 
-  // อ่านเวลาปัจจุบันนับจากเริ่มต้นโปรแกรม
   unsigned long currentMillis = millis();
 
-  // ตรวจสอบว่าครบช่วงเวลา 3 วินาทีแล้วหรือไม่
+  // ตรวจสอบว่าครบเวลาอ่านข้อมูลแล้วหรือไม่
   if (currentMillis - previousMillis >= sensorInterval) {
 
-    // บันทึกเวลาที่อ่านข้อมูลครั้งล่าสุด
     previousMillis = currentMillis;
 
-    // อ่านค่าอุณหภูมิ หน่วยองศาเซลเซียส
+    // อ่านข้อมูลจากเซนเซอร์
     temperature = dht.readTemperature();
-
-    // อ่านค่าความชื้นสัมพัทธ์ หน่วยเปอร์เซ็นต์
     humidity = dht.readHumidity();
 
-    sensorReady = true;
-
-    // ตรวจสอบความถูกต้องของข้อมูลจากเซนเซอร์
+    // ตรวจสอบความถูกต้องของข้อมูล
     if (isnan(temperature) || isnan(humidity)) {
 
       Serial.println("Sensor Error!");
 
     } else {
 
-      // แสดงข้อมูลเซนเซอร์ผ่าน Serial Monitor
       Serial.print("Temperature: ");
       Serial.print(temperature, 1);
       Serial.print(" C | Humidity: ");
       Serial.print(humidity, 1);
       Serial.println(" %RH");
+
+      // ตรวจสอบเงื่อนไขอุณหภูมิ
+      if (temperature >= TEMP_THRESHOLD) {
+        Serial.println("High Temperature Warning!");
+      } else {
+        Serial.println("Normal Temperature");
+      }
     }
   }
 }
 
 // ==================================================
-// ฟังก์ชันสร้างหน้าเว็บและส่งข้อมูลไปยัง Web Browser
+// ฟังก์ชันส่งข้อมูลเซนเซอร์ในรูปแบบ JSON
 // ==================================================
-void handleRoot() {
+void handleData() {
 
-  // เริ่มต้นสร้างเอกสาร HTML
-  String html = "<!DOCTYPE html>";
-  html += "<html lang='en'>";
-  html += "<head>";
+  String json = "{";
 
-  // กำหนดรูปแบบการเข้ารหัสอักขระ
-  html += "<meta charset='UTF-8'>";
+  // ตรวจสอบความถูกต้องของข้อมูลเซนเซอร์
+  if (isnan(temperature) || isnan(humidity)) {
 
-  // รองรับการแสดงผลบนสมาร์ตโฟน
-  html += "<meta name='viewport' ";
-  html += "content='width=device-width, initial-scale=1.0'>";
-
-  // กำหนดให้หน้าเว็บโหลดใหม่อัตโนมัติทุก 3 วินาที
-  html += "<meta http-equiv='refresh' content='3'>";
-
-  // กำหนดชื่อหน้าเว็บ
-  html += "<title>IoT Monitoring System</title>";
-
-  html += "</head>";
-  html += "<body>";
-
-  // แสดงหัวข้อหลักของหน้าเว็บ
-  html += "<h1>IoT Monitoring System</h1>";
-  html += "<h2>Temperature and Humidity</h2>";
-
-  // ตรวจสอบว่าเซนเซอร์เริ่มอ่านข้อมูลแล้วหรือไม่
-  if (!sensorReady) {
-
-    html += "<p>Waiting for sensor data...</p>";
-
-  } else if (isnan(temperature) || isnan(humidity)) {
-
-    // แสดงข้อความเมื่ออ่านข้อมูลเซนเซอร์ไม่สำเร็จ
-    html += "<p>Sensor Error!</p>";
+    json += "\"temperature\":null,";
+    json += "\"humidity\":null,";
+    json += "\"error\":true,";
 
   } else {
 
-    // แสดงอุณหภูมิ โดยกำหนดทศนิยม 1 ตำแหน่ง
-    html += "<p>Temperature: ";
-    html += String(temperature, 1);
-    html += " &deg;C</p>";
+    json += "\"temperature\":";
+    json += String(temperature, 1);
+    json += ",";
 
-    // แสดงความชื้น โดยกำหนดทศนิยม 1 ตำแหน่ง
-    html += "<p>Humidity: ";
-    html += String(humidity, 1);
-    html += " %RH</p>";
+    json += "\"humidity\":";
+    json += String(humidity, 1);
+    json += ",";
+
+    json += "\"error\":false,";
   }
 
-  // สร้างเส้นคั่นระหว่างข้อมูล
-  html += "<hr>";
+  // ส่งค่าเกณฑ์อุณหภูมิไปยังหน้าเว็บ
+  json += "\"threshold\":";
+  json += String(TEMP_THRESHOLD, 1);
 
-  // แสดงข้อมูลการเชื่อมต่อเครือข่าย
-  html += "<h2>Network Information</h2>";
+  json += "}";
 
-  // แสดงชื่อเครือข่าย Wi-Fi
-  html += "<p>Wi-Fi: ";
-  html += WiFi.SSID();
-  html += "</p>";
+  // ป้องกัน Browser ใช้ข้อมูลเดิมจาก Cache
+  server.sendHeader("Cache-Control", "no-store");
 
-  // แสดง IP Address ของ ESP32
-  html += "<p>IP Address: ";
-  html += WiFi.localIP().toString();
-  html += "</p>";
+  // ส่งข้อมูลกลับในรูปแบบ JSON
+  server.send(200, "application/json", json);
+}
 
-  // แสดงระยะเวลาในการอัปเดตหน้าเว็บ
-  html += "<p>Auto Refresh: 3 seconds</p>";
+// ==================================================
+// สร้างหน้าเว็บด้วย HTML, CSS และ JavaScript
+// ==================================================
+const char webpage[] PROGMEM = R"rawliteral(
 
-  // ปิดเอกสาร HTML
-  html += "</body>";
-  html += "</html>";
+<!DOCTYPE html>
+<html lang="th">
 
-  // ส่ง HTTP Response กลับไปยัง Web Browser
-  // 200 หมายถึง OK หรือดำเนินการสำเร็จ
-  server.send(200, "text/html; charset=UTF-8", html);
+<head>
+
+<meta charset="UTF-8">
+
+<meta name="viewport"
+      content="width=device-width, initial-scale=1.0">
+
+<title>Smart Warehouse Monitoring</title>
+
+<!-- ==============================================
+     CSS: กำหนดรูปแบบการแสดงผลหน้าเว็บ
+     ============================================== -->
+
+<style>
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  font-family: Arial, sans-serif;
+  background: #f5f6f8;
+  color: #171717;
+  margin: 0;
+  padding: 20px;
+}
+
+.container {
+  max-width: 850px;
+  margin: auto;
+  background: white;
+  border: 1px solid #dddddd;
+  border-radius: 18px;
+  padding: 24px;
+}
+
+h1 {
+  font-size: 25px;
+  margin-top: 0;
+  margin-bottom: 25px;
+}
+
+h3 {
+  font-size: 17px;
+}
+
+.wifi {
+  color: #087443;
+  font-size: 16px;
+  margin-bottom: 22px;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+
+.card {
+  background: #f8f8f8;
+  border: 1px solid #dddddd;
+  border-radius: 12px;
+  padding: 20px;
+}
+
+.card-title {
+  color: #666666;
+  font-size: 16px;
+  margin-bottom: 20px;
+}
+
+.value {
+  font-size: 28px;
+  font-weight: bold;
+}
+
+.status {
+  font-size: 18px;
+  font-weight: bold;
+  margin-top: 22px;
+}
+
+.normal {
+  color: #087443;
+}
+
+.warning {
+  color: #d62828;
+}
+
+.error {
+  color: #d97706;
+}
+
+.info {
+  font-size: 14px;
+  color: #666666;
+  margin-top: 20px;
+}
+
+hr {
+  border: 0;
+  border-top: 1px solid #dddddd;
+  margin: 28px 0;
+}
+
+.slider-group {
+  margin-top: 22px;
+}
+
+.slider-label {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+input[type="range"] {
+  width: 100%;
+  accent-color: #2878c8;
+  cursor: pointer;
+}
+
+.checkbox-group {
+  margin-top: 25px;
+  margin-bottom: 20px;
+}
+
+button {
+  width: 100%;
+  border: 1px solid #cccccc;
+  border-radius: 25px;
+  background: white;
+  padding: 12px;
+  cursor: pointer;
+  font-size: 15px;
+}
+
+button:hover {
+  background: #eeeeee;
+}
+
+.mode {
+  display: inline-block;
+  font-size: 13px;
+  background: #e8f1fc;
+  color: #245a91;
+  padding: 6px 12px;
+  border-radius: 20px;
+  margin-bottom: 15px;
+}
+
+@media (max-width: 480px) {
+
+  body {
+    padding: 10px;
+  }
+
+  .container {
+    padding: 16px;
+  }
+
+  .cards {
+    grid-template-columns: 1fr;
+  }
+
+}
+
+</style>
+
+</head>
+
+<body>
+
+<!-- ==============================================
+     HTML: โครงสร้างหน้าเว็บ
+     ============================================== -->
+
+<div class="container">
+
+  <h1>Smart Warehouse Monitoring</h1>
+
+  <!-- แสดงสถานะการเชื่อมต่อ Wi-Fi -->
+  <div class="wifi" id="wifiStatus">
+    Connecting to ESP32...
+  </div>
+
+  <!-- แสดงโหมดการทำงาน -->
+  <div class="mode" id="mode">
+    Real Sensor Mode
+  </div>
+
+  <!-- กล่องแสดงข้อมูลเซนเซอร์ -->
+  <div class="cards">
+
+    <div class="card">
+
+      <div class="card-title">
+        &#127777; Temperature
+      </div>
+
+      <div class="value" id="temperature">
+        -- &deg;C
+      </div>
+
+    </div>
+
+    <div class="card">
+
+      <div class="card-title">
+        &#128167; Humidity
+      </div>
+
+      <div class="value" id="humidity">
+        -- %RH
+      </div>
+
+    </div>
+
+  </div>
+
+  <!-- แสดงสถานะอุณหภูมิ -->
+  <div id="status" class="status">
+    Waiting for sensor data...
+  </div>
+
+  <div class="info">
+    Auto Refresh: 3 seconds
+  </div>
+
+  <hr>
+
+  <!-- ส่วนสำหรับจำลองข้อมูลเซนเซอร์ -->
+  <h3>ทดลองเปลี่ยนค่าเซ็นเซอร์จำลอง</h3>
+
+  <!-- Slider สำหรับจำลองอุณหภูมิ -->
+  <div class="slider-group">
+
+    <div class="slider-label">
+
+      <span>Temperature</span>
+
+      <strong id="tempLabel">
+        28.5 &deg;C
+      </strong>
+
+    </div>
+
+    <input type="range"
+           id="tempSlider"
+           min="15"
+           max="50"
+           step="0.1"
+           value="28.5"
+           oninput="simulateSensor()">
+
+  </div>
+
+  <!-- Slider สำหรับจำลองความชื้น -->
+  <div class="slider-group">
+
+    <div class="slider-label">
+
+      <span>Humidity</span>
+
+      <strong id="humLabel">
+        65.0 %RH
+      </strong>
+
+    </div>
+
+    <input type="range"
+           id="humSlider"
+           min="0"
+           max="100"
+           step="0.1"
+           value="65"
+           oninput="simulateSensor()">
+
+  </div>
+
+  <!-- จำลองกรณีเซนเซอร์อ่านข้อมูลไม่ได้ -->
+  <div class="checkbox-group">
+
+    <label>
+
+      <input type="checkbox"
+             id="sensorError"
+             onchange="simulateSensor()">
+
+      จำลองกรณีเซนเซอร์ทำงานผิดพลาด
+
+    </label>
+
+  </div>
+
+  <!-- ปุ่มยกเลิกการจำลองและกลับไปอ่านค่าจริง -->
+  <button onclick="resetSensor()">
+    &#8634; คืนค่าเริ่มต้น
+  </button>
+
+</div>
+
+<!-- ==============================================
+     JavaScript: ควบคุมการทำงานของหน้าเว็บ
+     ============================================== -->
+
+<script>
+
+// ตัวแปรกำหนดโหมดการจำลองข้อมูล
+let simulationMode = false;
+
+// ตัวแปรเก็บเกณฑ์การแจ้งเตือน
+let threshold = 30.0;
+
+// ป้องกันการร้องขอข้อมูลซ้อนกัน
+let requestInProgress = false;
+
+// ==================================================
+// ฟังก์ชันแสดงข้อมูลบนหน้าเว็บ
+// ==================================================
+function updateDisplay(temp, hum, error) {
+
+  const tempElement =
+    document.getElementById("temperature");
+
+  const humElement =
+    document.getElementById("humidity");
+
+  const statusElement =
+    document.getElementById("status");
+
+  // ตรวจสอบกรณีเซนเซอร์ทำงานผิดพลาด
+  if (error || temp === null || hum === null) {
+
+    tempElement.innerHTML = "-- &deg;C";
+
+    humElement.innerHTML = "-- %RH";
+
+    tempElement.style.color = "#666666";
+
+    statusElement.innerHTML = "&#9888; Sensor Error!";
+
+    statusElement.className = "status error";
+
+    return;
+  }
+
+  // แสดงข้อมูลทศนิยม 1 ตำแหน่ง
+  tempElement.innerHTML =
+    Number(temp).toFixed(1) + " &deg;C";
+
+  humElement.innerHTML =
+    Number(hum).toFixed(1) + " %RH";
+
+  // ตรวจสอบเงื่อนไขอุณหภูมิ
+  if (temp >= threshold) {
+
+    tempElement.style.color = "#d62828";
+
+    statusElement.innerHTML =
+      "&#9888; High Temperature Warning!";
+
+    statusElement.className = "status warning";
+
+  } else {
+
+    tempElement.style.color = "#171717";
+
+    statusElement.innerHTML =
+      "&#10003; Normal Temperature";
+
+    statusElement.className = "status normal";
+  }
+}
+
+// ==================================================
+// ฟังก์ชันร้องขอข้อมูลจริงจาก ESP32
+// ==================================================
+async function loadSensorData() {
+
+  // ไม่ร้องขอข้อมูลซ้อนกัน
+  if (requestInProgress) {
+    return;
+  }
+
+  requestInProgress = true;
+
+  try {
+
+    // ส่ง HTTP GET Request ไปยัง /api/data
+    const response = await fetch("/api/data", {
+      cache: "no-store"
+    });
+
+    // ตรวจสอบ HTTP Status
+    if (!response.ok) {
+      throw new Error("HTTP Error");
+    }
+
+    // แปลงข้อมูล JSON เป็น JavaScript Object
+    const data = await response.json();
+
+    // อ่านเกณฑ์อุณหภูมิจาก ESP32
+    threshold = data.threshold;
+
+    // แสดงสถานะการติดต่อกับ ESP32
+    document.getElementById("wifiStatus").innerHTML =
+      "&#10003; @MSU-IoT Connected";
+
+    document.getElementById("wifiStatus").style.color =
+      "#087443";
+
+    // แสดงข้อมูลจริงเฉพาะเมื่อไม่ได้จำลอง
+    if (!simulationMode) {
+
+      updateDisplay(
+        data.temperature,
+        data.humidity,
+        data.error
+      );
+
+    }
+
+  } catch (error) {
+
+    // แสดงข้อความเมื่อไม่สามารถติดต่อ ESP32
+    document.getElementById("wifiStatus").innerHTML =
+      "&#9888; ESP32 Connection Lost";
+
+    document.getElementById("wifiStatus").style.color =
+      "#d62828";
+
+    if (!simulationMode) {
+
+      document.getElementById("temperature").innerHTML =
+        "-- &deg;C";
+
+      document.getElementById("humidity").innerHTML =
+        "-- %RH";
+
+      document.getElementById("status").innerHTML =
+        "Connection Error!";
+
+      document.getElementById("status").className =
+        "status error";
+
+    }
+
+  } finally {
+
+    requestInProgress = false;
+
+  }
+}
+
+// ==================================================
+// ฟังก์ชันจำลองข้อมูลเซนเซอร์
+// ==================================================
+function simulateSensor() {
+
+  // เปิดโหมดจำลองเมื่อผู้ใช้ปรับ Slider
+  simulationMode = true;
+
+  document.getElementById("mode").innerHTML =
+    "Simulation Mode";
+
+  // อ่านค่าจาก Slider
+  const temp = parseFloat(
+    document.getElementById("tempSlider").value
+  );
+
+  const hum = parseFloat(
+    document.getElementById("humSlider").value
+  );
+
+  // อ่านสถานะ Checkbox
+  const error =
+    document.getElementById("sensorError").checked;
+
+  // แสดงค่าของ Slider
+  document.getElementById("tempLabel").innerHTML =
+    temp.toFixed(1) + " &deg;C";
+
+  document.getElementById("humLabel").innerHTML =
+    hum.toFixed(1) + " %RH";
+
+  // นำค่าจำลองไปแสดงบนหน้าเว็บ
+  updateDisplay(temp, hum, error);
+}
+
+// ==================================================
+// ฟังก์ชันคืนค่าเริ่มต้น
+// ==================================================
+function resetSensor() {
+
+  // ปิดโหมดจำลอง
+  simulationMode = false;
+
+  // คืนค่า Slider เป็นค่าเริ่มต้น
+  document.getElementById("tempSlider").value = 28.5;
+
+  document.getElementById("humSlider").value = 65;
+
+  document.getElementById("sensorError").checked =
+    false;
+
+  document.getElementById("tempLabel").innerHTML =
+    "28.5 &deg;C";
+
+  document.getElementById("humLabel").innerHTML =
+    "65.0 %RH";
+
+  // กลับเข้าสู่โหมดอ่านข้อมูลจริง
+  document.getElementById("mode").innerHTML =
+    "Real Sensor Mode";
+
+  // ร้องขอข้อมูลจริงจาก ESP32
+  loadSensorData();
+}
+
+// เรียกข้อมูลเมื่อเปิดหน้าเว็บครั้งแรก
+loadSensorData();
+
+// ร้องขอข้อมูลจาก ESP32 ทุก 3 วินาที
+setInterval(loadSensorData, 3000);
+
+</script>
+
+</body>
+
+</html>
+
+)rawliteral";
+
+// ==================================================
+// ฟังก์ชันส่งหน้าเว็บไปยัง Web Browser
+// ==================================================
+void handleRoot() {
+
+  server.send_P(
+    200,
+    "text/html; charset=UTF-8",
+    webpage
+  );
 }
 
 // ==================================================
@@ -163,7 +671,6 @@ void handleRoot() {
 // ==================================================
 void updateWiFiStatus() {
 
-  // ตรวจสอบสถานะการเชื่อมต่อ Wi-Fi
   if (WiFi.status() == WL_CONNECTED) {
 
     // เปิด LED เมื่อเชื่อมต่อ Wi-Fi สำเร็จ
@@ -177,32 +684,27 @@ void updateWiFiStatus() {
 
       Serial.println("\nWi-Fi Connected!");
 
-      // แสดงชื่อเครือข่าย
       Serial.print("SSID: ");
       Serial.println(WiFi.SSID());
 
-      // แสดง MAC Address
       Serial.print("MAC Address: ");
       Serial.println(WiFi.macAddress());
 
-      // แสดง IP Address
       Serial.print("IP Address: ");
       Serial.println(WiFi.localIP());
 
-      // แสดงสถานะการทำงานของ Web Server
       Serial.println("Web Server Started!");
 
-      // แสดง URL สำหรับเปิดผ่าน Web Browser
       Serial.print("Open Browser: http://");
       Serial.println(WiFi.localIP());
     }
 
   } else {
 
-    // ปิด LED เมื่อไม่ได้เชื่อมต่อ Wi-Fi
+    // ปิด LED เมื่อ Wi-Fi ขาดการเชื่อมต่อ
     digitalWrite(WIFI_LED, LOW);
 
-    // หยุด Web Server เมื่อการเชื่อมต่อขาดหาย
+    // หยุด Web Server
     if (serverRunning) {
 
       server.stop();
@@ -215,38 +717,34 @@ void updateWiFiStatus() {
 }
 
 // ==================================================
-// ฟังก์ชัน setup() ทำงานเพียงครั้งเดียว
+// ฟังก์ชัน setup()
 // ==================================================
 void setup() {
 
-  // เริ่มต้นการสื่อสารผ่าน Serial Monitor
   Serial.begin(115200);
 
-  // กำหนดขา LED ให้ทำงานเป็นเอาต์พุต
+  // กำหนดขา LED เป็นเอาต์พุต
   pinMode(WIFI_LED, OUTPUT);
-
-  // ปิด LED เมื่อเริ่มต้นโปรแกรม
   digitalWrite(WIFI_LED, LOW);
 
-  // เริ่มต้นการทำงานของเซนเซอร์ DHT22
+  // เริ่มต้นการทำงานของ DHT22
   dht.begin();
 
-  // บันทึกเวลาเริ่มต้นของเซนเซอร์
+  // บันทึกเวลาเริ่มต้น
   previousMillis = millis();
 
-  // กำหนดให้ ESP32 ทำงานในโหมด Station
+  // กำหนดโหมดการทำงานของ Wi-Fi
   WiFi.mode(WIFI_STA);
 
-  // เปิดใช้งานการเชื่อมต่อ Wi-Fi ใหม่อัตโนมัติ
+  // เปิดการเชื่อมต่อใหม่โดยอัตโนมัติ
   WiFi.setAutoReconnect(true);
 
-  // เริ่มต้นเชื่อมต่อเครือข่าย Wi-Fi
+  // เริ่มต้นเชื่อมต่อ Wi-Fi
   WiFi.begin(ssid, password);
 
   Serial.print("Connecting to ");
   Serial.println(ssid);
 
-  // ตัวแปรสำหรับนับจำนวนครั้งในการตรวจสอบ
   int attempts = 0;
 
   // รอเชื่อมต่อ Wi-Fi สูงสุดประมาณ 20 วินาที
@@ -258,36 +756,36 @@ void setup() {
     attempts++;
   }
 
-  // กำหนดเส้นทาง URL หลักของ Web Server
-  // เมื่อได้รับ HTTP GET Request ให้เรียก handleRoot()
+  // กำหนดเส้นทางสำหรับเรียกหน้าเว็บ
   server.on("/", HTTP_GET, handleRoot);
 
-  // แสดงข้อความหากยังเชื่อมต่อ Wi-Fi ไม่สำเร็จ
+  // กำหนดเส้นทางสำหรับร้องขอข้อมูล JSON
+  server.on("/api/data", HTTP_GET, handleData);
+
+  // ตรวจสอบสถานะการเชื่อมต่อ
   if (WiFi.status() != WL_CONNECTED) {
     Serial.println("\nConnection Failed!");
   }
 
-  // ตรวจสอบสถานะ Wi-Fi และเริ่ม Web Server
+  // เริ่ม Web Server เมื่อ Wi-Fi พร้อมใช้งาน
   updateWiFiStatus();
 }
 
 // ==================================================
-// ฟังก์ชัน loop() ทำงานซ้ำอย่างต่อเนื่อง
+// ฟังก์ชัน loop()
 // ==================================================
 void loop() {
 
-  // อ่านข้อมูลเซนเซอร์ทุก 3 วินาที
+  // อ่านข้อมูล DHT22 ทุก 3 วินาที
   readSensor();
 
-  // ตรวจสอบสถานะ Wi-Fi, LED และ Web Server
+  // ตรวจสอบสถานะ Wi-Fi และ Web Server
   updateWiFiStatus();
 
-  // ประมวลผล HTTP Request จาก Web Browser
-  // เฉพาะเมื่อ Web Server กำลังทำงาน
+  // ประมวลผล HTTP Request จาก Browser
   if (serverRunning) {
     server.handleClient();
   }
 
-  // หน่วงเวลาเล็กน้อยก่อนทำงานรอบถัดไป
   delay(2);
 }
