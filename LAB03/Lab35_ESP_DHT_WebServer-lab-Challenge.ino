@@ -8,6 +8,20 @@
 const char* ssid = "@MSU-IoT";
 const char* password = "YOUR_PSK";
 
+// กำหนดหมายเลขกลุ่มและรายชื่อสมาชิก (แก้ไขตามข้อมูลจริง)
+const char* groupNumber = "01";
+struct Member {
+  const char* name;
+  const char* id;
+};
+const Member members[] = {
+  {"Student Name 1", "6700000001"},
+  {"Student Name 2", "6700000002"},
+  {"Student Name 3", "6700000003"},
+  {"Student Name 4", "6700000004"}
+};
+const int memberCount = sizeof(members) / sizeof(members[0]);
+
 // ==================================================
 // กำหนดขา GPIO และชนิดของเซนเซอร์
 // ==================================================
@@ -75,6 +89,25 @@ void readSensor() {
 // ==================================================
 // ฟังก์ชันส่งข้อมูลเซนเซอร์ในรูปแบบ JSON
 // ==================================================
+// แปลงข้อความให้ปลอดภัยสำหรับใช้เป็น JSON string
+String jsonEscape(const String& value) {
+  String result;
+  for (unsigned int i = 0; i < value.length(); i++) {
+    unsigned char c = value[i];
+    if (c == '"' || c == '\\') {
+      result += '\\';
+      result += (char)c;
+    } else if (c < 32) {
+      char encoded[7];
+      snprintf(encoded, sizeof(encoded), "\\u%04x", (unsigned int)c);
+      result += encoded;
+    } else {
+      result += (char)c;
+    }
+  }
+  return result;
+}
+
 void handleData() {
 
   String json = "{";
@@ -102,6 +135,16 @@ void handleData() {
   // ส่งค่าเกณฑ์อุณหภูมิไปยังหน้าเว็บ
   json += "\"threshold\":";
   json += String(TEMP_THRESHOLD, 1);
+
+  // ส่งข้อมูลเครือข่ายจริงเพื่ออัปเดต Dashboard พร้อมข้อมูลเซนเซอร์
+  json += ",\"ssid\":\"";
+  json += jsonEscape(WiFi.SSID());
+  json += "\",\"mac\":\"";
+  json += jsonEscape(WiFi.macAddress());
+  json += "\",\"ip\":\"";
+  json += WiFi.localIP().toString();
+  json += "\",\"rssi\":";
+  json += String(WiFi.RSSI());
 
   json += "}";
 
@@ -171,6 +214,13 @@ h3 {
   font-size: 16px;
   margin-bottom: 22px;
 }
+
+/* ตารางข้อมูลสมาชิกและข้อมูลอุปกรณ์ */
+.group-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.group-table th, .group-table td { border: 1px solid #dddddd; padding: 9px; text-align: left; }
+.group-table th { background: #f2f4f7; }
+.table-wrap { overflow-x: auto; }
+.network { font-size: 15px; line-height: 1.8; overflow-wrap: anywhere; }
 
 .cards {
   display: grid;
@@ -306,6 +356,12 @@ button:hover {
     Connecting to ESP32...
   </div>
 
+  <!-- ข้อมูลสมาชิก: ESP32 สร้างตารางจากอาร์เรย์ก่อนส่ง HTML -->
+  <h3>Group Information</h3>
+  %%GROUP_INFO%%
+  <hr>
+  <h3>Environmental Monitoring</h3>
+
   <!-- แสดงโหมดการทำงาน -->
   <div class="mode" id="mode">
     Real Sensor Mode
@@ -349,6 +405,15 @@ button:hover {
     Auto Refresh: 3 seconds
   </div>
 
+  <hr>
+
+  <h3>Device Information</h3>
+  <div class="network">
+    Wi-Fi (SSID): <span id="netSsid">--</span><br>
+    MAC Address: <span id="netMac">--</span><br>
+    IP Address: <span id="netIp">--</span><br>
+    RSSI: <span id="netRssi">--</span>
+  </div>
   <hr>
 
   <!-- ส่วนสำหรับจำลองข้อมูลเซนเซอร์ -->
@@ -526,8 +591,14 @@ async function loadSensorData() {
     threshold = data.threshold;
 
     // แสดงสถานะการติดต่อกับ ESP32
-    document.getElementById("wifiStatus").innerHTML =
-      "&#10003; @MSU-IoT Connected";
+    document.getElementById("wifiStatus").textContent =
+      "✓ " + data.ssid + " Connected";
+
+    // ใช้ textContent เพื่อแสดงข้อมูลจริงจาก API โดยไม่ตีความเป็น HTML
+    document.getElementById("netSsid").textContent = data.ssid;
+    document.getElementById("netMac").textContent = data.mac;
+    document.getElementById("netIp").textContent = data.ip;
+    document.getElementById("netRssi").textContent = data.rssi + " dBm";
 
     document.getElementById("wifiStatus").style.color =
       "#087443";
@@ -551,6 +622,11 @@ async function loadSensorData() {
 
     document.getElementById("wifiStatus").style.color =
       "#d62828";
+
+    // ไม่แสดงข้อมูลเครือข่ายเก่าเมื่อไม่สามารถติดต่อ ESP32
+    for (const id of ["netSsid", "netMac", "netIp", "netRssi"]) {
+      document.getElementById(id).textContent = "--";
+    }
 
     if (!simulationMode) {
 
@@ -657,13 +733,44 @@ setInterval(loadSensorData, 3000);
 // ==================================================
 // ฟังก์ชันส่งหน้าเว็บไปยัง Web Browser
 // ==================================================
-void handleRoot() {
+// ป้องกันอักขระพิเศษในชื่อสมาชิกทำให้ HTML ผิดรูปแบบ
+String htmlEscape(const String& value) {
+  String result = value;
+  result.replace("&", "&amp;");
+  result.replace("<", "&lt;");
+  result.replace(">", "&gt;");
+  result.replace("\"", "&quot;");
+  result.replace("'", "&#39;");
+  return result;
+}
 
-  server.send_P(
-    200,
-    "text/html; charset=UTF-8",
-    webpage
-  );
+// สร้างตารางสมาชิกจากข้อมูลกลุ่มในส่วนต้นของโปรแกรม
+String buildGroupInfo() {
+  String html = "<p>Group No.: ";
+  html += htmlEscape(groupNumber);
+  html += " | Total Members: ";
+  html += String(memberCount);
+  html += "</p><div class='table-wrap'><table class='group-table'>";
+  html += "<thead><tr><th>No.</th><th>Student Name</th><th>Student ID</th></tr></thead><tbody>";
+  for (int i = 0; i < memberCount; i++) {
+    html += "<tr><td>";
+    html += String(i + 1);
+    html += "</td><td>";
+    html += htmlEscape(members[i].name);
+    html += "</td><td>";
+    html += htmlEscape(members[i].id);
+    html += "</td></tr>";
+  }
+  html += "</tbody></table></div>";
+  return html;
+}
+
+void handleRoot() {
+  // นำตารางสมาชิกไปแทนตำแหน่งที่กำหนดใน HTML ต้นฉบับ
+  String html = webpage;
+  html.replace("%%GROUP_INFO%%", buildGroupInfo());
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "text/html; charset=UTF-8", html);
 }
 
 // ==================================================
@@ -684,6 +791,19 @@ void updateWiFiStatus() {
 
       Serial.println("\nWi-Fi Connected!");
 
+      // แสดงข้อมูลสมาชิกกลุ่มเพื่อใช้ตรวจสอบใน Serial Monitor
+      Serial.print("Group No.: ");
+      Serial.println(groupNumber);
+      Serial.print("Total Members: ");
+      Serial.println(memberCount);
+      for (int i = 0; i < memberCount; i++) {
+        Serial.print(i + 1);
+        Serial.print(". ");
+        Serial.print(members[i].name);
+        Serial.print(" - ");
+        Serial.println(members[i].id);
+      }
+
       Serial.print("SSID: ");
       Serial.println(WiFi.SSID());
 
@@ -692,6 +812,10 @@ void updateWiFiStatus() {
 
       Serial.print("IP Address: ");
       Serial.println(WiFi.localIP());
+
+      Serial.print("RSSI: ");
+      Serial.print(WiFi.RSSI());
+      Serial.println(" dBm");
 
       Serial.println("Web Server Started!");
 
