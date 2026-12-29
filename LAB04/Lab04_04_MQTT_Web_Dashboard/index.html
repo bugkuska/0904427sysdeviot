@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Warehouse | MQTT</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:16px;background:#f5f6f8;color:#20252c;font:15px/1.5 Arial,Tahoma,sans-serif}main{max-width:900px;margin:auto;background:white;border:1px solid #ddd;border-radius:18px;padding:24px}h1{margin:0;font-size:26px}h2{font-size:18px;margin:24px 0 12px}p{margin:0}.muted,small{color:#626a73}.row{display:flex;align-items:center;justify-content:space-between;gap:12px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.card{border:1px solid #dce0e4;border-radius:12px;padding:16px;background:#fafbfc}.value{font-size:30px;font-weight:bold;margin-top:10px}.on{color:#087443}.off{color:#626a73}.unknown{color:#946200}.controls{display:flex;gap:8px;margin-top:14px}button{font:inherit;font-weight:bold;border:1px solid #b9c3cc;border-radius:8px;padding:9px 12px;background:white;color:#263440;cursor:pointer}.controls button{flex:1}button[data-on="true"]{color:#087443}button:disabled{opacity:.4;cursor:not-allowed}.alloff{width:100%;margin-top:14px;border-color:#b33;color:#a22}.notice{font-size:13px;color:#795600;margin-top:12px}.connection{margin:20px 0;padding:12px;background:#f4f6f8;border-radius:10px}.info{display:grid;grid-template-columns:1fr 2fr;gap:8px;overflow-wrap:anywhere}.feedback{min-height:24px;margin-top:10px;color:#405467}hr{border:0;border-top:1px solid #ddd;margin:24px 0}@media(max-width:520px){main{padding:14px}body{padding:8px}.card{padding:10px}.value{font-size:23px}.controls button{padding:7px}.row{gap:6px}}
+</style>
+<!-- MQTT.js สำหรับเว็บเบราว์เซอร์ ต้องเชื่อมต่ออินเทอร์เน็ตเพื่อโหลดไลบรารี -->
+<script src="https://unpkg.com/mqtt@5.10.4/dist/mqtt.min.js"></script>
+</head>
+<body><main>
+<header><h1>Smart Warehouse</h1><p class="muted">MQTT Monitoring and Control System</p></header>
+<div class="connection row"><strong id="connection" role="status">Connecting to MQTT...</strong><span id="group"></span></div>
+<h2>Environmental Monitoring</h2>
+<div class="grid"><div class="card"><span class="muted">Temperature</span><div class="value" id="temperature">-- °C</div></div><div class="card"><span class="muted">Humidity</span><div class="value" id="humidity">-- %RH</div></div></div>
+<p class="notice" id="freshness">Waiting for telemetry...</p>
+<h2>Device Control</h2><div class="grid" id="devices"></div>
+<button class="alloff" id="allOff" disabled>All OFF</button>
+<p class="feedback" id="feedback" role="status" aria-live="polite"></p>
+<p class="notice">สำหรับการทดลองเท่านั้น: ใช้ LED บนโมดูล Relay ไม่ต่อโหลดที่อาจก่ออันตราย และสลับกันควบคุมภายในกลุ่ม</p>
+<hr><h2>MQTT Information</h2><div class="info"><span>Broker</span><span id="broker"></span><span>Device ID</span><span id="device"></span><span>Telemetry ล่าสุด</span><span id="lastTelemetry">--</span><span>State ล่าสุด</span><span id="lastState">--</span></div>
+</main>
+<script>
+// 1. กำหนดค่าตามโปรแกรม ESP32 Lab 4.3 (แก้ GROUP_ID ให้ตรงกัน)
+const GROUP_ID = 'group0x';
+const DEVICE_ID = 'esp32-01';
+const BROKER = 'wss://broker.emqx.io:8084/mqtt';
+const BASE = `msu/0904427/bc67/${GROUP_ID}`;
+const TOPIC = {telemetry: `${BASE}/telemetry`, state: `${BASE}/state`, command: `${BASE}/command`};
+const STALE_MS = 15000; // ไม่มีข้อมูลเซนเซอร์ใหม่ 15 วินาที ให้หยุดควบคุม
+const names = ['Ventilation Fan','Humidifier','Lighting','Alarm'];
+const pins = [26,25,33,32];
+const $ = id => document.getElementById(id);
+let client, ready = false, lastTelemetry = 0, lastState = 0;
+let relayStates = [null,null,null,null];
+let pending = null;
+$('group').textContent = GROUP_ID;
+$('device').textContent = DEVICE_ID;
+$('broker').textContent = BROKER;
+// 2. สร้างการ์ดอุปกรณ์สี่ช่องและปุ่มควบคุม
+names.forEach((name,i)=>{
+  const card = document.createElement('section'); card.className='card';
+  card.innerHTML = `<div class="row"><strong>${name}</strong><strong id="relay${i+1}" class="unknown">UNKNOWN</strong></div><small>CH${i+1} · GPIO ${pins[i]}</small><div class="controls"><button data-control data-on="true" disabled>ON</button><button data-control disabled>OFF</button></div>`;
+  const buttons = card.querySelectorAll('button');
+  buttons[0].onclick=()=>sendCommands([{channel:i+1,relay:true}]);
+  buttons[1].onclick=()=>sendCommands([{channel:i+1,relay:false}]);
+  $('devices').append(card);
+});
+$('allOff').onclick=()=>sendCommands(names.map((_,i)=>({channel:i+1,relay:false})));
+// 3. สถานะบนเว็บมาจาก Topic state เท่านั้น ไม่เปลี่ยนตามการกดปุ่ม
+function fresh(){return ready && client?.connected && lastTelemetry>0 && Date.now()-lastTelemetry<=STALE_MS;}
+function render(){
+  const live=fresh();
+  relayStates.forEach((v,i)=>{const el=$(`relay${i+1}`);const shown=live?v:null;el.textContent=shown===null?'UNKNOWN':shown?'● ON':'○ OFF';el.className=shown===null?'unknown':shown?'on':'off';});
+  document.querySelectorAll('[data-control],#allOff').forEach(b=>b.disabled=!live||!!pending);
+  $('freshness').textContent=live?'Receiving telemetry (recent data)':'Waiting for fresh telemetry — controls disabled';
+  if(!live){$('temperature').textContent='-- °C';$('humidity').textContent='-- %RH';}
+}
+function resetData(message){ready=false;lastTelemetry=0;lastState=0;relayStates=[null,null,null,null];pending=null;$('lastTelemetry').textContent='--';$('lastState').textContent='--';$('connection').textContent=message;$('connection').className='unknown';$('feedback').textContent='';render();}
+// 4. รับข้อมูล JSON และตรวจสอบรหัสกลุ่ม/อุปกรณ์
+function receive(topic,message){
+  let data;try{data=JSON.parse(message.toString());}catch(e){console.warn('Invalid JSON',e);return;}
+  if(!data||data.group_id!==GROUP_ID||data.device_id!==DEVICE_ID)return;
+  if(topic===TOPIC.telemetry && Number.isFinite(data.temperature)&&Number.isFinite(data.humidity)){
+    if(lastTelemetry && Date.now()-lastTelemetry>STALE_MS){relayStates=[null,null,null,null];}
+    lastTelemetry=Date.now();$('temperature').textContent=data.temperature.toFixed(1)+' °C';$('humidity').textContent=data.humidity.toFixed(1)+' %RH';$('lastTelemetry').textContent=new Date().toLocaleTimeString();
+  }else if(topic===TOPIC.state){
+    const values=names.map((_,i)=>data[`relay${i+1}`]);
+    if(!values.every(v=>typeof v==='boolean'))return;
+    relayStates=values;lastState=Date.now();$('lastState').textContent=new Date().toLocaleTimeString();
+    // ตรวจว่าข้อมูลที่รายงานหลังส่งคำสั่งตรงกับค่าที่ต้องการหรือไม่
+    if(pending && pending.commands.every(c=>values[c.channel-1]===c.relay)){
+      pending=null;$('feedback').textContent='Received matching state from ESP32';
+    }
+  }
+  render();
+}
+// 5. ส่งคำสั่ง JSON ทีละช่อง โดยไม่ใช้ Retain และไม่เข้าคิวตอน Offline
+function sendCommands(commands){
+  if(!fresh()||pending)return;
+  pending={commands,deadline:Date.now()+6000};
+  $('feedback').textContent='Sending command — waiting for state...';render();
+  for(const command of commands){
+    client.publish(TOPIC.command,JSON.stringify(command),{qos:0,retain:false},err=>{
+      if(err){pending=null;$('feedback').textContent='Publish error: '+err.message;render();}
+    });
+  }
+}
+// 6. เชื่อมต่อ MQTT ผ่าน WSS และสมัครรับ telemetry/state
+if(typeof mqtt==='undefined'){
+  resetData('MQTT.js could not load — check Internet');
+}else{
+  const id='web-'+Array.from(crypto.getRandomValues(new Uint8Array(8)),b=>b.toString(16).padStart(2,'0')).join('');
+  client=mqtt.connect(BROKER,{clientId:id,clean:true,protocolVersion:4,reconnectPeriod:3000,connectTimeout:10000,queueQoSZero:false});
+  client.on('connect',()=>{
+    resetData('MQTT connected — subscribing...');
+    client.subscribe([TOPIC.telemetry,TOPIC.state],{qos:0},(err,granted)=>{
+      if(!client.connected)return;
+      if(err||!granted||granted.length!==2||granted.some(g=>g.qos>=128)){$('connection').textContent='Subscription failed';return;}
+      ready=true;$('connection').textContent='● MQTT Connected';$('connection').className='on';render();
+    });
+  });
+  client.on('message',receive);
+  client.on('reconnect',()=>resetData('Reconnecting to MQTT...'));
+  client.on('close',()=>resetData('MQTT Disconnected'));
+  client.on('offline',()=>resetData('MQTT Offline'));
+  client.on('error',err=>{console.warn(err);resetData('MQTT Error — '+err.message);});
+}
+// 7. ตรวจสอบความสดของข้อมูลและการรอผลคำสั่งเป็นระยะ
+setInterval(()=>{
+  if(lastTelemetry && Date.now()-lastTelemetry>STALE_MS){relayStates=[null,null,null,null];}
+  if(pending && Date.now()>pending.deadline){pending=null;$('feedback').textContent='No matching state received — check ESP32 / MQTT Explorer';}
+  render();
+},1000);
+render();
+</script></body></html>
