@@ -227,9 +227,9 @@ void publishRelayState() {
   char payload[256];
   serializeJson(doc, payload, sizeof(payload));
 
-  // ส่งข้อมูลไปยัง Topic state
-  // false หมายถึง ไม่ใช้ Retained Message
-  if (mqttClient.publish(stateTopic, payload, false)) {
+// ใช้ Retained Message เพื่อให้ Broker
+// จัดเก็บสถานะล่าสุดของ Relay
+if (mqttClient.publish(stateTopic, payload, true)) {
 
     Serial.print("State Published: ");
     Serial.println(payload);
