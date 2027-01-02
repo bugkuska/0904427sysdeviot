@@ -11,7 +11,7 @@
  * Hardware:
  *   - ESP32-DevKitC V4
  *   - DHT11 หรือ DHT22 (GPIO 4)
- *   - Wi-Fi Status LED (GPIO 2)
+ *   - MQTT Status LED (GPIO 2)
  *
  * Required Libraries:
  *   - WiFi (ESP32 Arduino Core)
@@ -21,7 +21,7 @@
  *   - Adafruit Unified Sensor
  *
  * MQTT Configuration:
- *   Broker : 10.119.96.69
+ *   Broker : 192.168.1.196
  *   Port   : 1883
  *   Username: ตรงกับ Group ID
  *   Password: รหัสผ่าน MQTT ประจำกลุ่ม (จากผู้สอน)
@@ -55,7 +55,7 @@ const char* password = "YOUR_WIFI_PSK";
 // รหัสประจำกลุ่มสำหรับจำแนกข้อมูล MQTT
 // เช่น group01, group02, group03
 // ให้นิสิตเปลี่ยน group0x เป็นรหัสกลุ่มของตนเอง
-const char* group_id = "group0x";
+const char* group_id = "group888";
 
 // รหัสประจำอุปกรณ์ IoT
 // ใช้ระบุว่าแหล่งข้อมูลมาจากอุปกรณ์ใด
@@ -67,7 +67,7 @@ const char* device_id = "esp32-01";
 // ==================================================
 
 // ที่อยู่ของ Private MQTT Broker (Eclipse Mosquitto)
-const char* mqtt_server = "10.119.96.69";
+const char* mqtt_server = "192.168.1.196";
 
 // พอร์ตสำหรับการสื่อสาร MQTT ผ่าน TCP แบบไม่เข้ารหัส TLS
 const int mqtt_port = 1883;
@@ -98,8 +98,8 @@ PubSubClient mqttClient(espClient);
 // 3. กำหนดขา GPIO และเซนเซอร์
 // ==================================================
 
-// GPIO 2 ใช้ควบคุม LED แสดงสถานะ Wi-Fi
-const int WIFI_LED = 2;
+// GPIO 2 ใช้ควบคุม LED แสดงสถานะ MQTT
+const int MQTT_LED = 2;
 
 // GPIO 4 ใช้รับข้อมูลจากเซนเซอร์ DHT
 const int DHTPIN = 4;
@@ -183,7 +183,8 @@ void connectMQTT() {
   // บันทึกเวลาที่พยายามเชื่อมต่อครั้งล่าสุด
   lastMQTTRetry = now;
 
-  Serial.print("Connecting to MQTT Broker...");
+  Serial.printf("Connecting to MQTT Broker %s:%d as %s... ",
+                mqtt_server, mqtt_port, mqtt_user);
 
   // เชื่อมต่อ Private MQTT Broker ด้วย Client ID และบัญชีประจำกลุ่ม
   // Broker ตรวจสอบ Username/Password และกำหนดสิทธิ์ตาม ACL
@@ -191,6 +192,7 @@ void connectMQTT() {
 
     // กรณีเชื่อมต่อ MQTT Broker สำเร็จ
     Serial.println("Connected!");
+    digitalWrite(MQTT_LED, HIGH);
 
     // แสดง Topic ที่ใช้สำหรับส่งข้อมูล
     Serial.print("Publish Topic: ");
@@ -202,6 +204,7 @@ void connectMQTT() {
     // แสดงรหัสสถานะเพื่อใช้ตรวจสอบสาเหตุ
     Serial.print("Failed, rc=");
     Serial.println(mqttClient.state());
+    digitalWrite(MQTT_LED, LOW);
   }
 }
 
@@ -339,10 +342,10 @@ void setup() {
   Serial.begin(115200);
 
   // กำหนดขา GPIO ของ LED ให้เป็น Output
-  pinMode(WIFI_LED, OUTPUT);
+  pinMode(MQTT_LED, OUTPUT);
 
   // ปิด LED ในช่วงเริ่มต้นการทำงาน
-  digitalWrite(WIFI_LED, LOW);
+  digitalWrite(MQTT_LED, LOW);
 
   // เริ่มต้นการทำงานของเซนเซอร์ DHT
   dht.begin();
@@ -412,39 +415,39 @@ void setup() {
 // ทำงานวนซ้ำตลอดเวลาที่ ESP32 เปิดใช้งาน
 // ==================================================
 void loop() {
+  static bool wifiWasConnected = false;
+  bool wifiConnected = WiFi.status() == WL_CONNECTED;
 
-  // ตรวจสอบสถานะการเชื่อมต่อ Wi-Fi
-  if (WiFi.status() == WL_CONNECTED) {
-
-    // เปิด LED เพื่อแสดงว่า Wi-Fi เชื่อมต่อสำเร็จ
-    digitalWrite(WIFI_LED, HIGH);
-
-    // ตรวจสอบและพยายามเชื่อมต่อ MQTT Broker
-    // หากเชื่อมต่ออยู่แล้ว ฟังก์ชันจะไม่เชื่อมต่อซ้ำ
-    connectMQTT();
-
-    // ตรวจสอบว่า MQTT Broker เชื่อมต่ออยู่หรือไม่
-    if (mqttClient.connected()) {
-
-      // ประมวลผลการสื่อสาร MQTT อย่างต่อเนื่อง
-      // เช่น การรักษาการเชื่อมต่อด้วย Keep Alive
-      //
-      // ควรเรียกฟังก์ชันนี้อย่างสม่ำเสมอใน loop()
-      mqttClient.loop();
+  if (wifiConnected) {
+    if (!wifiWasConnected) {
+      Serial.print("Wi-Fi connected. IP: ");
+      Serial.println(WiFi.localIP());
+      lastMQTTRetry = millis() - MQTT_RETRY_INTERVAL;
     }
 
-  } else {
+    // LED ต้องดับระหว่างที่ MQTT ยังไม่เชื่อมต่อ
+    if (!mqttClient.connected()) {
+      digitalWrite(MQTT_LED, LOW);
+      connectMQTT();
+    }
 
-    // ปิด LED เมื่อ Wi-Fi ยังไม่เชื่อมต่อ
-    // หรือเมื่อการเชื่อมต่อขาดหาย
-    digitalWrite(WIFI_LED, LOW);
+    if (mqttClient.connected()) {
+      mqttClient.loop();
+    }
+  } else {
+    if (wifiWasConnected) {
+      Serial.println("Wi-Fi disconnected!");
+      espClient.stop();
+    }
   }
 
-  // เรียกฟังก์ชันอ่านและส่งข้อมูลเซนเซอร์
-  // ฟังก์ชันจะตรวจสอบช่วงเวลา 3 วินาทีด้วย millis()
-  // และจะส่งข้อมูลเมื่อ MQTT เชื่อมต่ออยู่เท่านั้น
+  wifiWasConnected = wifiConnected;
+
+  // LED ติดเฉพาะเมื่อ Wi-Fi และ MQTT เชื่อมต่ออยู่
+  digitalWrite(MQTT_LED,
+    (wifiConnected && mqttClient.connected()) ? HIGH : LOW);
+
   publishSensorData();
 
-  // หน่วงเวลาสั้น ๆ เพื่อให้ระบบมีโอกาสประมวลผลงานอื่น
   delay(2);
 }
