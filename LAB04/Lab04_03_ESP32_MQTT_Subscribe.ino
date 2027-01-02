@@ -1,4 +1,3 @@
-
 /************************************************************
  * Course: 0904427 System Development with Internet of Things
  * Chapter 4: Communication Protocols for IoT
@@ -45,8 +44,15 @@ const char* device_id = "esp32-01";
 // 2. กำหนดค่า MQTT Broker
 // ==================================================
 
-const char* mqtt_server = "broker.emqx.io";
+// Private MQTT Broker (Eclipse Mosquitto) ของรายวิชา
+// ทดสอบที่บ้าน: เปลี่ยนเป็น IP ของ Raspberry Pi
+const char* mqtt_server = "10.119.96.69";
 const int mqtt_port = 1883;
+
+// Username ตรงกับ Group ID ตาม ACL
+const char* mqtt_user = group_id;
+// รหัสผ่าน MQTT ประจำกลุ่ม (ไม่เผยแพร่รหัสจริงบน GitHub)
+const char* mqtt_password = "YOUR_MQTT_PASSWORD";
 
 // ตัวแปรสำหรับจัดเก็บ MQTT Topic แต่ละประเภท
 char telemetryTopic[100];
@@ -65,7 +71,8 @@ PubSubClient mqttClient(espClient);
 // 3. กำหนดขา GPIO และอุปกรณ์
 // ==================================================
 
-const int WIFI_LED = 2;
+// LED ติดเมื่อเชื่อมต่อทั้ง Wi-Fi และ MQTT สำเร็จ
+const int MQTT_LED = 2;
 const int DHTPIN = 4;
 
 // เปลี่ยนเป็น DHT22 หากใช้เซนเซอร์ DHT22
@@ -338,10 +345,10 @@ void connectMQTT() {
 
   lastMQTTRetry = now;
 
-  Serial.print("Connecting to MQTT Broker...");
+  Serial.printf("Connecting to MQTT Broker %s:%d as %s... ",\n                mqtt_server, mqtt_port, mqtt_user);
 
-  // เชื่อมต่อ Broker โดยใช้ Client ID
-  if (mqttClient.connect(clientID)) {
+  // เชื่อมต่อ Private Broker ด้วย Client ID และบัญชีประจำกลุ่ม
+  if (mqttClient.connect(clientID, mqtt_user, mqtt_password)) {
 
     Serial.println("Connected!");
 
@@ -349,7 +356,7 @@ void connectMQTT() {
     // กำหนด Subscription QoS เป็น 0
     if (mqttClient.subscribe(commandTopic, 0)) {
 
-      Serial.print("Subscribed: ");
+      Serial.print("Subscribe requested: ");
       Serial.println(commandTopic);
 
       // ส่งสถานะปัจจุบันหลังเชื่อมต่อสำเร็จ
@@ -404,7 +411,7 @@ void publishSensorData() {
   );
 
   // ตรวจสอบการเชื่อมต่อก่อนส่งข้อมูล
-  if (!mqttClient.connected()) return;
+  if (WiFi.status() != WL_CONNECTED || !mqttClient.connected()) return;
 
   // สร้างข้อมูล JSON
   JsonDocument doc;
@@ -440,9 +447,9 @@ void setup() {
 
   Serial.begin(115200);
 
-  // กำหนดขา LED แสดงสถานะ Wi-Fi
-  pinMode(WIFI_LED, OUTPUT);
-  digitalWrite(WIFI_LED, LOW);
+  // กำหนดขา LED แสดงสถานะ MQTT
+  pinMode(MQTT_LED, OUTPUT);
+  digitalWrite(MQTT_LED, LOW);
 
   // กำหนด GPIO ของ Relay ทุกช่องเป็น Output
   // และกำหนดสถานะเริ่มต้นเป็น OFF
@@ -517,14 +524,30 @@ void setup() {
 
 void loop() {
 
+  // แสดงสถานะเครือข่ายเมื่อมีการเปลี่ยนแปลง หรือทุก 5 วินาทีหากยังไม่เชื่อมต่อ
+  static int lastWiFiStatus = -1;
+  static unsigned long lastWiFiLog = 0;
+  int wifiStatus = WiFi.status();
+  if (wifiStatus != lastWiFiStatus ||
+      (wifiStatus != WL_CONNECTED && millis() - lastWiFiLog >= 5000)) {
+    lastWiFiStatus = wifiStatus;
+    lastWiFiLog = millis();
+    Serial.print("WiFi Status: ");
+    Serial.println(wifiStatus);
+    if (wifiStatus == WL_CONNECTED) {
+      Serial.print("IP Address: ");
+      Serial.println(WiFi.localIP());
+    }
+  }
+
   // ตรวจสอบสถานะ Wi-Fi
   if (WiFi.status() == WL_CONNECTED) {
 
-    digitalWrite(WIFI_LED, HIGH);
 
     // เมื่อพบว่า MQTT ขาดการเชื่อมต่อ
     // ให้ปิด Relay ก่อนพยายามเชื่อมต่อใหม่
     if (!mqttClient.connected()) {
+      digitalWrite(MQTT_LED, LOW);
       allRelaysOff();
       connectMQTT();
     }
@@ -549,7 +572,9 @@ void loop() {
 
   } else {
 
-    digitalWrite(WIFI_LED, LOW);
+    digitalWrite(MQTT_LED, LOW);
+    // ตัด TCP เดิมเพื่อให้เชื่อมต่อและ Subscribe ใหม่เมื่อ Wi-Fi กลับมา
+    espClient.stop();
 
     // ปิด Relay เมื่อพบว่า Wi-Fi ขาดการเชื่อมต่อ
     allRelaysOff();
@@ -557,6 +582,10 @@ void loop() {
 
   // อ่านและส่งข้อมูลเซนเซอร์ตามช่วงเวลาที่กำหนด
   publishSensorData();
+
+  // LED แสดงสถานะ MQTT ไม่ใช่เพียงสถานะ Wi-Fi
+  digitalWrite(MQTT_LED,
+    (WiFi.status() == WL_CONNECTED && mqttClient.connected()) ? HIGH : LOW);
 
   delay(2);
 }
