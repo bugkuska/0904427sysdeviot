@@ -1,118 +1,728 @@
 <!DOCTYPE html>
 <html lang="th">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Smart Warehouse | MQTT</title>
-<style>
-*{box-sizing:border-box}body{margin:0;padding:16px;background:#f5f6f8;color:#20252c;font:15px/1.5 Arial,Tahoma,sans-serif}main{max-width:900px;margin:auto;background:white;border:1px solid #ddd;border-radius:18px;padding:24px}h1{margin:0;font-size:26px}h2{font-size:18px;margin:24px 0 12px}p{margin:0}.muted,small{color:#626a73}.row{display:flex;align-items:center;justify-content:space-between;gap:12px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.card{border:1px solid #dce0e4;border-radius:12px;padding:16px;background:#fafbfc}.value{font-size:30px;font-weight:bold;margin-top:10px}.on{color:#087443}.off{color:#626a73}.unknown{color:#946200}.controls{display:flex;gap:8px;margin-top:14px}button{font:inherit;font-weight:bold;border:1px solid #b9c3cc;border-radius:8px;padding:9px 12px;background:white;color:#263440;cursor:pointer}.controls button{flex:1}button[data-on="true"]{color:#087443}button:disabled{opacity:.4;cursor:not-allowed}.alloff{width:100%;margin-top:14px;border-color:#b33;color:#a22}.notice{font-size:13px;color:#795600;margin-top:12px}.connection{margin:20px 0;padding:12px;background:#f4f6f8;border-radius:10px}.info{display:grid;grid-template-columns:1fr 2fr;gap:8px;overflow-wrap:anywhere}.feedback{min-height:24px;margin-top:10px;color:#405467}hr{border:0;border-top:1px solid #ddd;margin:24px 0}@media(max-width:520px){main{padding:14px}body{padding:8px}.card{padding:10px}.value{font-size:23px}.controls button{padding:7px}.row{gap:6px}}
-</style>
-<!-- MQTT.js สำหรับเว็บเบราว์เซอร์ ต้องเชื่อมต่ออินเทอร์เน็ตเพื่อโหลดไลบรารี -->
-<script src="https://unpkg.com/mqtt@5.10.4/dist/mqtt.min.js"></script>
-</head>
-<body><main>
-<header><h1>Smart Warehouse</h1><p class="muted">MQTT Monitoring and Control System</p></header>
-<div class="connection row"><strong id="connection" role="status">Connecting to MQTT...</strong><span id="group"></span></div>
-<h2>Environmental Monitoring</h2>
-<div class="grid"><div class="card"><span class="muted">Temperature</span><div class="value" id="temperature">-- °C</div></div><div class="card"><span class="muted">Humidity</span><div class="value" id="humidity">-- %RH</div></div></div>
-<p class="notice" id="freshness">Waiting for telemetry...</p>
-<h2>Device Control</h2><div class="grid" id="devices"></div>
-<button class="alloff" id="allOff" disabled>All OFF</button>
-<p class="feedback" id="feedback" role="status" aria-live="polite"></p>
-<p class="notice">สำหรับการทดลองเท่านั้น: ใช้ LED บนโมดูล Relay ไม่ต่อโหลดที่อาจก่ออันตราย และสลับกันควบคุมภายในกลุ่ม</p>
-<hr><h2>MQTT Information</h2><div class="info"><span>Broker</span><span id="broker"></span><span>Device ID</span><span id="device"></span><span>Telemetry ล่าสุด</span><span id="lastTelemetry">--</span><span>State ล่าสุด</span><span id="lastState">--</span></div>
-</main>
-<script>
-// 1. กำหนดค่าตามโปรแกรม ESP32 Lab 4.3 (แก้ GROUP_ID ให้ตรงกัน)
-const GROUP_ID = 'group0x';
-const DEVICE_ID = 'esp32-01';
-const BROKER = 'wss://broker.emqx.io:8084/mqtt';
-const BASE = `msu/0904427/bc67/${GROUP_ID}`;
-const TOPIC = {telemetry: `${BASE}/telemetry`, state: `${BASE}/state`, command: `${BASE}/command`};
-const STALE_MS = 15000; // ไม่มีข้อมูลเซนเซอร์ใหม่ 15 วินาที ให้หยุดควบคุม
-const names = ['Ventilation Fan','Humidifier','Lighting','Alarm'];
-const pins = [26,25,33,32];
-const $ = id => document.getElementById(id);
-let client, ready = false, lastTelemetry = 0, lastState = 0;
-let relayStates = [null,null,null,null];
-let pending = null;
-$('group').textContent = GROUP_ID;
-$('device').textContent = DEVICE_ID;
-$('broker').textContent = BROKER;
-// 2. สร้างการ์ดอุปกรณ์สี่ช่องและปุ่มควบคุม
-names.forEach((name,i)=>{
-  const card = document.createElement('section'); card.className='card';
-  card.innerHTML = `<div class="row"><strong>${name}</strong><strong id="relay${i+1}" class="unknown">UNKNOWN</strong></div><small>CH${i+1} · GPIO ${pins[i]}</small><div class="controls"><button data-control data-on="true" disabled>ON</button><button data-control disabled>OFF</button></div>`;
-  const buttons = card.querySelectorAll('button');
-  buttons[0].onclick=()=>sendCommands([{channel:i+1,relay:true}]);
-  buttons[1].onclick=()=>sendCommands([{channel:i+1,relay:false}]);
-  $('devices').append(card);
-});
-$('allOff').onclick=()=>sendCommands(names.map((_,i)=>({channel:i+1,relay:false})));
-// 3. สถานะบนเว็บมาจาก Topic state เท่านั้น ไม่เปลี่ยนตามการกดปุ่ม
-function fresh(){return ready && client?.connected && lastTelemetry>0 && Date.now()-lastTelemetry<=STALE_MS;}
-function render(){
-  const live=fresh();
-  relayStates.forEach((v,i)=>{const el=$(`relay${i+1}`);const shown=live?v:null;el.textContent=shown===null?'UNKNOWN':shown?'● ON':'○ OFF';el.className=shown===null?'unknown':shown?'on':'off';});
-  document.querySelectorAll('[data-control],#allOff').forEach(b=>b.disabled=!live||!!pending);
-  $('freshness').textContent=live?'Receiving telemetry (recent data)':'Waiting for fresh telemetry — controls disabled';
-  if(!live){$('temperature').textContent='-- °C';$('humidity').textContent='-- %RH';}
+ <head>
+  <meta charset="utf-8">
+  <meta content="width=device-width,initial-scale=1" name="viewport">
+  <title>
+   Smart Warehouse
+  </title>
+  <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.4/dist/mqtt.min.js">
+  </script>
+  <!-- ส่วนที่ 1: CSS — รูปแบบและการจัดวางหน้าเว็บ -->
+ <style>
+ 
+* {
+    box-sizing: border-box;
 }
-function resetData(message){ready=false;lastTelemetry=0;lastState=0;relayStates=[null,null,null,null];pending=null;$('lastTelemetry').textContent='--';$('lastState').textContent='--';$('connection').textContent=message;$('connection').className='unknown';$('feedback').textContent='';render();}
-// 4. รับข้อมูล JSON และตรวจสอบรหัสกลุ่ม/อุปกรณ์
-function receive(topic,message){
-  let data;try{data=JSON.parse(message.toString());}catch(e){console.warn('Invalid JSON',e);return;}
-  if(!data||data.group_id!==GROUP_ID||data.device_id!==DEVICE_ID)return;
-  if(topic===TOPIC.telemetry && Number.isFinite(data.temperature)&&Number.isFinite(data.humidity)){
-    if(lastTelemetry && Date.now()-lastTelemetry>STALE_MS){relayStates=[null,null,null,null];}
-    lastTelemetry=Date.now();$('temperature').textContent=data.temperature.toFixed(1)+' °C';$('humidity').textContent=data.humidity.toFixed(1)+' %RH';$('lastTelemetry').textContent=new Date().toLocaleTimeString();
-  }else if(topic===TOPIC.state){
-    const values=names.map((_,i)=>data[`relay${i+1}`]);
-    if(!values.every(v=>typeof v==='boolean'))return;
-    relayStates=values;lastState=Date.now();$('lastState').textContent=new Date().toLocaleTimeString();
-    // ตรวจว่าข้อมูลที่รายงานหลังส่งคำสั่งตรงกับค่าที่ต้องการหรือไม่
-    if(pending && pending.commands.every(c=>values[c.channel-1]===c.relay)){
-      pending=null;$('feedback').textContent='Received matching state from ESP32';
+
+body {
+    margin: 0;
+    background: #f3f5f8;
+    color: #17283b;
+    font: 16px system-ui,sans-serif;
+}
+
+main {
+    max-width: 1100px;
+    margin: auto;
+    padding: 28px 18px;
+}
+
+header,.line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+h1 {
+    font-size: clamp(24px,4vw,36px);
+    margin: 8px 0;
+}
+
+h2 {
+    font-size: 19px;
+    margin: 28px 0 12px;
+}
+
+p {
+    margin: 6px 0;
+    color: #627184;
+}
+
+small {
+    color: #627184;
+}
+
+.brand {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 1.5px;
+    color: #14766e;
+}
+
+.grid {
+    display: grid;
+    grid-template-columns: repeat(2,minmax(0,1fr));
+    gap: 16px;
+}
+
+.devices {
+    grid-template-columns: repeat(4,minmax(0,1fr));
+}
+
+.card {
+    background: white;
+    border: 1px solid #e1e6ec;
+    border-radius: 16px;
+    padding: 20px;
+    box-shadow: 0 3px 12px #182e4410;
+    min-width: 0;
+}
+
+.metric {
+    font-size: 40px;
+    font-weight: 700;
+    letter-spacing: -2px;
+    margin: 12px 0;
+}
+
+.unit {
+    font-size: 19px;
+    color: #627184;
+    letter-spacing: 0;
+}
+
+.symbol {
+    font-size: 30px;
+    color: #14766e;
+}
+
+.tag {
+    font-size: 12px;
+    font-weight: 700;
+    background: #e9edf2;
+    color: #526172;
+    border-radius: 20px;
+    padding: 6px 11px;
+    display: inline-block;
+}
+
+.on {
+    background: #dcfce7;
+    color: #166534;
+}
+
+.warn {
+    background: #fef3c7;
+    color: #92400e;
+}
+
+.off {
+    background: #e9edf2;
+    color: #526172;
+}
+
+.switch {
+    border: 0;
+    border-radius: 30px;
+    width: 54px;
+    height: 30px;
+    padding: 4px;
+    background: #9ca3af;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-start;
+    flex-shrink: 0;
+}
+
+.switch[aria-checked=true] {
+    background: #16a34a;
+    justify-content: flex-end;
+}
+
+.switch[aria-checked=mixed] {
+    background: #d6a43e;
+}
+
+.switch span {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: white;
+    box-shadow: 0 1px 4px #0002;
+}
+
+.switch:disabled {
+    opacity: .5;
+    cursor: not-allowed;
+}
+
+button:focus-visible,input:focus-visible {
+    outline: 3px solid #0d9488;
+    outline-offset: 3px;
+}
+
+.danger {
+    background: #b91c1c;
+    border: 0;
+    border-radius: 9px;
+    padding: 12px 20px;
+    color: white;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.danger:disabled {
+    opacity: .45;
+    cursor: not-allowed;
+}
+
+.notice {
+    background: #fff8e6;
+    border: 1px solid #f2dda4;
+    padding: 13px 16px;
+    border-radius: 12px;
+    margin: 18px 0;
+    line-height: 1.6;
+    color: #79551b;
+}
+
+.details {
+    display: grid;
+    grid-template-columns: repeat(2,minmax(0,1fr));
+    gap: 12px;
+    overflow-wrap: anywhere;
+}
+
+label {
+    display: block;
+    font-size: 13px;
+    color: #627184;
+    margin-bottom: 5px;
+}
+
+input {
+    width: 100%;
+    padding: 10px;
+    border: 1px solid #ccd5df;
+    border-radius: 8px;
+    font: inherit;
+}
+
+.primary {
+    background: #146d66;
+    color: white;
+    border: 0;
+    border-radius: 8px;
+    padding: 11px 20px;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.actions {
+    margin-top: 12px;
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.secondary {
+    background: #e8edf2;
+    color: #25394c;
+    border: 0;
+    border-radius: 8px;
+    padding: 11px 20px;
+    cursor: pointer;
+}
+
+.device-name {
+    font-weight: 700;
+    margin: 12px 0;
+    min-height: 44px;
+}
+
+.foot {
+    margin-top: 24px;
+    font-size: 12px;
+    text-align: center;
+}
+
+.log {
+    margin-top: 10px;
+    font-size: 13px;
+    color: #627184;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width:800px) {
+    .devices {
+        grid-template-columns: repeat(2,minmax(0,1fr));
     }
-  }
-  render();
 }
-// 5. ส่งคำสั่ง JSON ทีละช่อง โดยไม่ใช้ Retain และไม่เข้าคิวตอน Offline
-function sendCommands(commands){
-  if(!fresh()||pending)return;
-  pending={commands,deadline:Date.now()+6000};
-  $('feedback').textContent='Sending command — waiting for state...';render();
-  for(const command of commands){
-    client.publish(TOPIC.command,JSON.stringify(command),{qos:0,retain:false},err=>{
-      if(err){pending=null;$('feedback').textContent='Publish error: '+err.message;render();}
+
+@media (max-width:420px) {
+    main {
+        padding: 18px 12px;
+    }
+    .card {
+        padding: 14px;
+    }
+    .grid {
+        gap: 10px;
+    }
+    .metric {
+        font-size: 32px;
+    }
+    .details {
+        grid-template-columns: 1fr;
+    }
+    .device-name {
+        font-size: 14px;
+    }
+}
+
+  </style>
+ </head>
+ <!-- ส่วนที่ 2: HTML — โครงสร้างหน้า Dashboard -->
+ <body>
+  <main>
+   <header>
+    <div>
+     <div class="brand">
+      MSU &middot; IoT LAB 4.3 / WEB DASHBOARD
+     </div>
+     <h1>
+      Smart Warehouse
+     </h1>
+     <p>
+      Monitoring & Control System
+     </p>
+    </div>
+    <div>
+     <span class="tag off" id="connection">
+      DISCONNECTED
+     </span>
+     <p>
+      Group:
+      <strong id="group">
+       group0x
+      </strong>
+     </p>
+    </div>
+   </header>
+   <div class="notice" id="notice" role="status">
+    กรอกข้อมูลการเชื่อมต่อด้านล่างแล้วกด Connect
+   </div>
+   <h2>
+    Environment monitoring
+   </h2>
+   <section class="grid">
+    <article class="card">
+     <div class="line">
+      <strong>
+       Temperature
+      </strong>
+      <span class="symbol">
+       🌡
+      </span>
+     </div>
+     <div class="metric">
+      <span id="temp">
+       --
+      </span>
+      <span class="unit">
+       &deg;C
+      </span>
+     </div>
+     <small id="tempStatus">
+      Waiting for telemetry
+     </small>
+    </article>
+    <article class="card">
+     <div class="line">
+      <strong>
+       Humidity
+      </strong>
+      <span class="symbol">
+       💧
+      </span>
+     </div>
+     <div class="metric">
+      <span id="humidity">
+       --
+      </span>
+      <span class="unit">
+       %RH
+      </span>
+     </div>
+     <small id="humStatus">
+      Waiting for telemetry
+     </small>
+    </article>
+   </section>
+   <div class="line">
+    <h2>
+     Device control
+    </h2>
+    <button class="danger" disabled id="allOff">
+     ⏻ All OFF
+    </button>
+   </div>
+   <section class="grid devices" id="devices">
+   </section>
+   <h2>
+    MQTT connection
+   </h2>
+   <section class="card">
+    <form id="settings">
+     <div class="details">
+      <div>
+       <label for="host">
+        WebSocket URL
+       </label>
+       <input id="host" required>
+      </div>
+      <div>
+       <label for="groupInput">
+        Group ID / Username
+       </label>
+       <input id="groupInput" pattern="[A-Za-z0-9_-]+" required>
+      </div>
+      <div>
+       <label for="password">
+        MQTT Password
+       </label>
+       <input autocomplete="off" id="password" required type="password">
+      </div>
+      <div>
+       <label for="deviceInput">
+        Device ID
+       </label>
+       <input id="deviceInput" required>
+      </div>
+     </div>
+     <div class="actions">
+      <button class="primary" type="submit">
+       Connect
+      </button>
+      <button class="secondary" id="disconnect" type="button">
+       Disconnect
+      </button>
+     </div>
+    </form>
+    <hr style="border:0;border-top:1px solid #e1e6ec;margin:20px 0">
+    <div class="details">
+     <div>
+      <small>
+       Broker
+      </small>
+      <div id="brokerInfo">
+       --
+      </div>
+     </div>
+     <div>
+      <small>
+       Client ID
+      </small>
+      <div id="clientInfo">
+       --
+      </div>
+     </div>
+     <div>
+      <small>
+       Last telemetry
+      </small>
+      <div id="lastTelemetry">
+       --
+      </div>
+     </div>
+     <div>
+      <small>
+       Last state
+      </small>
+      <div id="lastState">
+       --
+      </div>
+     </div>
+    </div>
+    <div class="log" id="log" role="status">
+    </div>
+   </section>
+   <p class="foot">
+    0904427 System Development with Internet of Things &middot; Mahasarakham University
+   </p>
+  </main>
+  <!-- ส่วนที่ 3: JavaScript — การเชื่อมต่อและควบคุม MQTT -->
+  <script>
+'use strict';
+
+// ==================================================
+// 1. Configuration: แก้ไขค่าเริ่มต้นได้ หรือกรอกผ่านหน้าเว็บ (ไม่บันทึกรหัสผ่านลง storage)
+// ==================================================
+const CONFIG = {
+    url: 'ws://10.119.96.69:9001/mqtt',
+    group: 'group0x',
+    device: 'esp32-01',
+    username: 'group0x',
+    password: '',
+    qos: 0,
+    telemetryTimeout: 15000,
+    pendingTimeout: 5000,
+    reconnectPeriod: 3000
+};
+const $ = id => document.getElementById(id);
+const names = ['Ventilation Fan', 'Humidifier', 'Lighting', 'Alarm'];
+const icons = ['🌀', '💧', '💡', '🔔'];
+let client = null;
+let ready = false;
+let connection = 'DISCONNECTED';
+let active = { ...CONFIG };
+let topics = {};
+let relay = Array(4).fill(null);
+let pending = Array(4).fill(null);
+let telemetryAt = 0;
+let stateAt = 0;
+let temperature = null;
+let humidity = null;
+let message = '';
+$('host').value = CONFIG.url;
+$('groupInput').value = CONFIG.group;
+$('deviceInput').value = CONFIG.device;
+$('password').value = CONFIG.password;
+
+// ==================================================
+// 2. สร้าง Device Cards และสวิตช์หนึ่งตัวต่อช่อง
+// ==================================================
+names.forEach((name, i) => {
+    const el = document.createElement('article');
+    el.className = 'card';
+    el.innerHTML = `<div class="line"><span class="symbol">${icons[i]}</span><small>Relay ${i + 1}</small></div><div class="device-name">${name}</div><div class="line"><span class="tag warn" id="status${i}">UNKNOWN</span><button type="button" class="switch" id="switch${i}" role="switch" aria-label="${name}" aria-checked="mixed" disabled><span></span></button></div>`;
+    $('devices').append(el);
+    $('switch' + i).addEventListener('click', () => {
+        if (canControl(i))
+            send(i, !relay[i]);
     });
-  }
+});
+function fresh() {
+    return telemetryAt > 0 && Date.now() - telemetryAt <= active.telemetryTimeout;
 }
-// 6. เชื่อมต่อ MQTT ผ่าน WSS และสมัครรับ telemetry/state
-if(typeof mqtt==='undefined'){
-  resetData('MQTT.js could not load — check Internet');
-}else{
-  const id='web-'+Array.from(crypto.getRandomValues(new Uint8Array(8)),b=>b.toString(16).padStart(2,'0')).join('');
-  client=mqtt.connect(BROKER,{clientId:id,clean:true,protocolVersion:4,reconnectPeriod:3000,connectTimeout:10000,queueQoSZero:false});
-  client.on('connect',()=>{
-    resetData('MQTT connected — subscribing...');
-    client.subscribe([TOPIC.telemetry,TOPIC.state],{qos:0},(err,granted)=>{
-      if(!client.connected)return;
-      if(err||!granted||granted.length!==2||granted.some(g=>g.qos>=128)){$('connection').textContent='Subscription failed';return;}
-      ready=true;$('connection').textContent='● MQTT Connected';$('connection').className='on';render();
+function canControl(i) {
+    return !!(client?.connected && ready && fresh() && relay[i] !== null && !pending[i]);
+}
+function fmt(t) {
+    return t ? new Date(t).toLocaleTimeString('th-TH') : '--';
+}
+function reset() {
+    ready = false;
+    relay.fill(null);
+    pending.fill(null);
+    telemetryAt = 0;
+    stateAt = 0;
+    temperature = null;
+    humidity = null;
+}
+
+// ==================================================
+// 3. UI แสดงเฉพาะสถานะที่ได้รับจาก ESP32 ไม่เปลี่ยนจากการกดปุ่ม
+// ==================================================
+function render() {
+    const live = fresh();
+    $('connection').textContent = connection;
+    $('connection').className = 'tag ' + (connection === 'CONNECTED' ? 'on' : connection === 'DISCONNECTED' ? 'off' : 'warn');
+    $('group').textContent = active.group;
+    $('temp').textContent = temperature === null ? '--' : temperature.toFixed(1);
+    $('humidity').textContent = humidity === null ? '--' : humidity.toFixed(1);
+    $('tempStatus').textContent = $('humStatus').textContent = live ? 'Live · ' + fmt(telemetryAt) : telemetryAt ? 'STALE · ' + fmt(telemetryAt) : 'Waiting for telemetry';
+    $('lastTelemetry').textContent = fmt(telemetryAt);
+    $('lastState').textContent = fmt(stateAt);
+    $('brokerInfo').textContent = active.url;
+    $('clientInfo').textContent = client?.options?.clientId || '--';
+    $('log').textContent = message;
+    for (let i = 0; i < 4; i++) {
+        let s = $('status' + i), b = $('switch' + i);
+        s.textContent = pending[i] ? 'PENDING' : relay[i] === null ? 'UNKNOWN' : relay[i] ? 'ON' : 'OFF';
+        s.className = 'tag ' + (pending[i] || relay[i] === null ? 'warn' : relay[i] ? 'on' : 'off');
+        b.setAttribute('aria-checked', relay[i] === null ? 'mixed' : String(relay[i]));
+        b.disabled = !canControl(i);
+    }
+    $('allOff').disabled = ![0, 1, 2, 3].every(canControl);
+    $('notice').textContent = !ready ? (connection === 'DISCONNECTED' ? 'กรอกข้อมูลการเชื่อมต่อแล้วกด Connect' : 'กำลังเชื่อมต่อหรือสมัครรับ Topic โปรดตรวจสอบข้อมูลการเชื่อมต่อ') : !live ? 'รอข้อมูล Telemetry ใหม่จาก ESP32 — ปิดการควบคุมชั่วคราว' : relay.some(v => v === null) ? 'ยังไม่ได้รับสถานะ Relay: ให้ ESP32 เชื่อมต่อ MQTT ใหม่หลังจากเว็บเชื่อมต่อสำเร็จ' : 'เชื่อมต่อพร้อมใช้งาน · สถานะ Relay อ้างอิงจากข้อมูลที่ ESP32 รายงาน';
+}
+
+// ==================================================
+// 4. ส่งคำสั่ง QoS 0, retain false และไม่ส่งคำสั่งค้างหลัง reconnect
+// ==================================================
+function send(i, target) {
+    if (!canControl(i))
+        return;
+    const current = client;
+    const item = { target, deadline: Date.now() + active.pendingTimeout };
+    pending[i] = item;
+    message = `ส่งคำสั่ง Relay ${i + 1}: ${target ? 'ON' : 'OFF'} — รอยืนยันสถานะ`;
+    current.publish(topics.command, JSON.stringify({ channel: i + 1, relay: target }), { qos: 0, retain: false }, err => {
+        if (current !== client)
+            return;
+        if (err && pending[i] === item) {
+            pending[i] = null;
+            relay[i] = null;
+            message = 'ส่งคำสั่งไม่สำเร็จ: ' + err.message;
+        }
+        render();
     });
-  });
-  client.on('message',receive);
-  client.on('reconnect',()=>resetData('Reconnecting to MQTT...'));
-  client.on('close',()=>resetData('MQTT Disconnected'));
-  client.on('offline',()=>resetData('MQTT Offline'));
-  client.on('error',err=>{console.warn(err);resetData('MQTT Error — '+err.message);});
+    render();
 }
-// 7. ตรวจสอบความสดของข้อมูลและการรอผลคำสั่งเป็นระยะ
-setInterval(()=>{
-  if(lastTelemetry && Date.now()-lastTelemetry>STALE_MS){relayStates=[null,null,null,null];}
-  if(pending && Date.now()>pending.deadline){pending=null;$('feedback').textContent='No matching state received — check ESP32 / MQTT Explorer';}
-  render();
-},1000);
+$('allOff').addEventListener('click', () => {
+    if (![0, 1, 2, 3].every(canControl))
+        return;
+    for (let i = 0; i < 4; i++)
+        send(i, false);
+});
+
+// ==================================================
+// 5. ตรวจสอบ JSON, Group ID, Device ID และชนิดข้อมูลก่อนใช้
+// ==================================================
+function receive(topic, payload) {
+    let data;
+    try {
+        data = JSON.parse(payload.toString());
+    }
+    catch {
+        message = 'ได้รับ JSON ไม่ถูกต้อง';
+        render();
+        return;
+    }
+    if (!data || typeof data !== 'object' || data.group_id !== active.group || data.device_id !== active.device)
+        return;
+    if (topic === topics.telemetry) {
+        if (!Number.isFinite(data.temperature) || !Number.isFinite(data.humidity) || data.humidity < 0 || data.humidity > 100)
+            return;
+        temperature = data.temperature;
+        humidity = data.humidity;
+        telemetryAt = Date.now();
+    }
+    if (topic === topics.state) {
+        const values = [data.relay1, data.relay2, data.relay3, data.relay4];
+        if (!values.every(v => typeof v === 'boolean'))
+            return;
+        relay = values;
+        stateAt = Date.now();
+        for (let i = 0; i < 4; i++) {
+            if (pending[i] && values[i] === pending[i].target) {
+                pending[i] = null;
+                message = `ได้รับสถานะ Relay ${i + 1} ตรงกับคำสั่ง`;
+            }
+        }
+    }
+    render();
+}
+
+// ==================================================
+// 6. เชื่อมต่อและสมัครรับ Topic ใหม่ทุกครั้งเมื่อ reconnect
+// ==================================================
+function disconnect() {
+    const old = client;
+    client = null;
+    if (old)
+        old.end(true);
+    reset();
+    connection = 'DISCONNECTED';
+    render();
+}
+$('disconnect').addEventListener('click', disconnect);
+$('settings').addEventListener('submit', event => {
+    event.preventDefault();
+    disconnect();
+    if (typeof mqtt === 'undefined') {
+        message = 'โหลด MQTT.js ไม่สำเร็จ ตรวจสอบอินเทอร์เน็ต';
+        render();
+        return;
+    }
+    let url;
+    try {
+        url = new URL($('host').value.trim());
+        if (!['ws:', 'wss:'].includes(url.protocol))
+            throw Error('URL ต้องเป็น ws:// หรือ wss://');
+        if (location.protocol === 'https:' && url.protocol === 'ws:')
+            throw Error('หน้า HTTPS ไม่สามารถเชื่อมต่อ ws:// ได้ ให้เปิดผ่าน HTTP หรือใช้ wss://');
+    }
+    catch (e) {
+        message = e.message;
+        render();
+        return;
+    }
+    active = { ...CONFIG, url: url.href, group: $('groupInput').value.trim(), device: $('deviceInput').value.trim(), password: $('password').value };
+    active.username = active.group;
+    const base = 'msu/0904427/bc67/' + active.group;
+    topics = { telemetry: base + '/telemetry', state: base + '/state', command: base + '/command' };
+    connection = 'CONNECTING';
+    message = 'กำลังเชื่อมต่อ';
+    render();
+    let c;
+    try {
+        const random = Array.from(crypto.getRandomValues(new Uint8Array(8)), n => n.toString(16).padStart(2, '0')).join('');
+        c = mqtt.connect(active.url, { clientId: 'web-' + active.group + '-' + random, username: active.username, password: active.password, protocolVersion: 4, clean: true, reconnectPeriod: active.reconnectPeriod, connectTimeout: 10000, queueQoSZero: false, resubscribe: false });
+    }
+    catch (e) {
+        connection = 'DISCONNECTED';
+        message = e.message;
+        render();
+        return;
+    }
+    client = c;
+    c.on('connect', () => {
+        if (client !== c)
+            return;
+        reset();
+        connection = 'SUBSCRIBING';
+        render();
+        c.subscribe([topics.telemetry, topics.state], { qos: 0 }, (err, granted) => {
+            if (client !== c || !c.connected)
+                return;
+            ready = !err && granted?.length === 2 && granted.every(g => g.qos === 0);
+            connection = ready ? 'CONNECTED' : 'SUBSCRIBE ERROR';
+            message = ready ? 'Subscribe สำเร็จ' : 'Subscribe ไม่สำเร็จ ตรวจสอบ ACL และ Topic';
+            render();
+        });
+    });
+    c.on('message', (t, p) => {
+        if (client === c && c.connected)
+            receive(t, p);
+    });
+    for (const event of ['close', 'offline', 'reconnect'])
+        c.on(event, () => {
+            if (client !== c)
+                return;
+            reset();
+            connection = 'RECONNECTING';
+            message = 'การเชื่อมต่อขาดหาย — ยกเลิกคำสั่งที่รอผล';
+            render();
+        });
+    c.on('error', err => {
+        if (client !== c)
+            return;
+        message = 'MQTT: ' + err.message;
+        render();
+    });
+    render();
+});
+
+// ==================================================
+// 7. ตรวจสอบ timeout: หากไม่ทราบผลคำสั่ง ให้กลับเป็น UNKNOWN เพื่อป้องกันการสั่งสลับผิดสถานะ
+// ==================================================
+setInterval(() => {
+    for (let i = 0; i < 4; i++) {
+        if (pending[i] && Date.now() >= pending[i].deadline) {
+            pending[i] = null;
+            relay[i] = null;
+            message = `Relay ${i + 1}: ไม่ได้รับสถานะตรงกับคำสั่งภายในเวลาที่กำหนด`;
+        }
+    }
+    render();
+}, 500);
 render();
-</script></body></html>
+</script>
+ </body>
+</html>
