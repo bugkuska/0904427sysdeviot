@@ -345,7 +345,7 @@ void connectMQTT() {
 
   lastMQTTRetry = now;
 
-  Serial.printf("Connecting to MQTT Broker %s:%d as %s... ",\n                mqtt_server, mqtt_port, mqtt_user);
+  Serial.printf("Connecting to MQTT Broker %s:%d as %s... ", mqtt_server, mqtt_port, mqtt_user);
 
   // เชื่อมต่อ Private Broker ด้วย Client ID และบัญชีประจำกลุ่ม
   if (mqttClient.connect(clientID, mqtt_user, mqtt_password)) {
