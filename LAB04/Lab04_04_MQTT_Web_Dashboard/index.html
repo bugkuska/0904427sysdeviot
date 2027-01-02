@@ -488,10 +488,41 @@ let stateAt = 0;
 let temperature = null;
 let humidity = null;
 let message = '';
-$('host').value = CONFIG.url;
-$('groupInput').value = CONFIG.group;
-$('deviceInput').value = CONFIG.device;
-$('password').value = CONFIG.password;
+// บันทึกเฉพาะค่าการเชื่อมต่อที่ไม่ใช่รหัสผ่าน
+const STORAGE_KEY = 'msu-iot-bc67-mqtt-settings';
+
+function loadSettings() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+        return {
+            url: typeof saved.url === 'string' ? saved.url : CONFIG.url,
+            group: typeof saved.group === 'string' ? saved.group : CONFIG.group,
+            device: typeof saved.device === 'string' ? saved.device : CONFIG.device
+        };
+    } catch (error) {
+        // หากเบราว์เซอร์ไม่อนุญาต Local Storage ให้ใช้ค่าเริ่มต้น
+        return { url: CONFIG.url, group: CONFIG.group, device: CONFIG.device };
+    }
+}
+
+function saveSettings() {
+    try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({
+            url: active.url,
+            group: active.group,
+            device: active.device
+        }));
+    } catch (error) {
+        console.warn('ไม่สามารถบันทึกค่าการเชื่อมต่อได้', error);
+    }
+}
+
+const savedSettings = loadSettings();
+$('host').value = savedSettings.url;
+$('groupInput').value = savedSettings.group;
+$('deviceInput').value = savedSettings.device;
+$('password').value = '';
+active = { ...CONFIG, ...savedSettings, username: savedSettings.group, password: '' };
 
 // ==================================================
 // 2. สร้าง Device Cards และสวิตช์หนึ่งตัวต่อช่อง
@@ -549,7 +580,7 @@ function render() {
         b.disabled = !canControl(i);
     }
     $('allOff').disabled = ![0, 1, 2, 3].every(canControl);
-    $('notice').textContent = !ready ? (connection === 'DISCONNECTED' ? 'กรอกข้อมูลการเชื่อมต่อแล้วกด Connect' : 'กำลังเชื่อมต่อหรือสมัครรับ Topic โปรดตรวจสอบข้อมูลการเชื่อมต่อ') : !live ? 'รอข้อมูล Telemetry ใหม่จาก ESP32 — ปิดการควบคุมชั่วคราว' : relay.some(v => v === null) ? 'ยังไม่ได้รับสถานะ Relay: ให้ ESP32 เชื่อมต่อ MQTT ใหม่หลังจากเว็บเชื่อมต่อสำเร็จ' : 'เชื่อมต่อพร้อมใช้งาน · สถานะ Relay อ้างอิงจากข้อมูลที่ ESP32 รายงาน';
+    $('notice').textContent = !ready ? (connection === 'DISCONNECTED' ? 'กรอกข้อมูลการเชื่อมต่อแล้วกด Connect' : 'กำลังเชื่อมต่อหรือสมัครรับ Topic โปรดตรวจสอบข้อมูลการเชื่อมต่อ') : !live ? 'รอข้อมูล Telemetry ใหม่จาก ESP32 — ปิดการควบคุมชั่วคราว' : relay.some(v => v === null) ? 'ยังไม่ได้รับสถานะ Relay: ตรวจสอบ Retained Message หรือให้ ESP32 เชื่อมต่อ MQTT ใหม่' : 'เชื่อมต่อพร้อมใช้งาน · สถานะ Relay อ้างอิงจากข้อมูลที่ ESP32 รายงาน';
 }
 
 // ==================================================
@@ -684,6 +715,9 @@ $('settings').addEventListener('submit', event => {
             ready = !err && granted?.length === 2 && granted.every(g => g.qos === 0);
             connection = ready ? 'CONNECTED' : 'SUBSCRIBE ERROR';
             message = ready ? 'Subscribe สำเร็จ' : 'Subscribe ไม่สำเร็จ ตรวจสอบ ACL และ Topic';
+            if (ready) {
+                saveSettings();
+            }
             render();
         });
     });
