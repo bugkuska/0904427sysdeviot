@@ -1,4 +1,3 @@
-
 /************************************************************
  * Course: 0904427 System Development with Internet of Things
  * Chapter 4: Communication Protocols for IoT
@@ -7,7 +6,7 @@
  * Description:
  * โปรแกรมอ่านค่าอุณหภูมิและความชื้นจากเซนเซอร์ DHT
  * จัดโครงสร้างข้อมูลในรูปแบบ JSON และส่งข้อมูลผ่าน MQTT
- * ไปยัง EMQX Public MQTT Broker ทุก 3 วินาที
+ * ไปยัง Private MQTT Broker (Eclipse Mosquitto) ทุก 3 วินาที
  *
  * Hardware:
  *   - ESP32-DevKitC V4
@@ -22,8 +21,10 @@
  *   - Adafruit Unified Sensor
  *
  * MQTT Configuration:
- *   Broker : broker.emqx.io
+ *   Broker : 10.119.96.69
  *   Port   : 1883
+ *   Username: ตรงกับ Group ID
+ *   Password: รหัสผ่าน MQTT ประจำกลุ่ม (จากผู้สอน)
  *   Topic  : msu/0904427/bc67/group0x/telemetry
  *   QoS    : 0
  *   Retain : false
@@ -65,11 +66,18 @@ const char* device_id = "esp32-01";
 // 2. กำหนดค่า MQTT Broker
 // ==================================================
 
-// ที่อยู่ของ EMQX Public MQTT Broker
-const char* mqtt_server = "broker.emqx.io";
+// ที่อยู่ของ Private MQTT Broker (Eclipse Mosquitto)
+const char* mqtt_server = "10.119.96.69";
 
 // พอร์ตสำหรับการสื่อสาร MQTT ผ่าน TCP แบบไม่เข้ารหัส TLS
 const int mqtt_port = 1883;
+
+// ชื่อผู้ใช้งาน MQTT ต้องตรงกับรหัสประจำกลุ่มตาม ACL
+const char* mqtt_user = group_id;
+
+// รหัสผ่าน MQTT ประจำกลุ่มที่ได้รับจากผู้สอน
+// ห้ามเผยแพร่รหัสผ่านจริงบน GitHub
+const char* mqtt_password = "YOUR_MQTT_PASSWORD";
 
 // พื้นที่สำหรับจัดเก็บชื่อ MQTT Topic
 // โปรแกรมจะสร้าง Topic ตามรหัสประจำกลุ่มใน setup()
@@ -177,9 +185,9 @@ void connectMQTT() {
 
   Serial.print("Connecting to MQTT Broker...");
 
-  // เชื่อมต่อ MQTT Broker โดยใช้ Client ID ที่กำหนดไว้
-  // Public Broker ที่ใช้ในการทดลองไม่ต้องระบุ Username/Password
-  if (mqttClient.connect(clientID)) {
+  // เชื่อมต่อ Private MQTT Broker ด้วย Client ID และบัญชีประจำกลุ่ม
+  // Broker ตรวจสอบ Username/Password และกำหนดสิทธิ์ตาม ACL
+  if (mqttClient.connect(clientID, mqtt_user, mqtt_password)) {
 
     // กรณีเชื่อมต่อ MQTT Broker สำเร็จ
     Serial.println("Connected!");
@@ -307,7 +315,8 @@ void publishSensorData() {
   if (mqttClient.publish(mqttTopic, payload, false)) {
 
     // กรณีไลบรารีรายงานว่าส่งข้อความสำเร็จ
-    // ไม่ใช่การยืนยันว่า Subscriber ทุกเครื่องได้รับข้อมูลแล้ว
+    // ไม่ใช่การยืนยันว่า Broker อนุญาตข้อความตาม ACL
+    // หรือ Subscriber ทุกเครื่องได้รับข้อมูลแล้ว
     Serial.print("Published: ");
     Serial.println(payload);
 
